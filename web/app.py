@@ -49,7 +49,7 @@ from easel.gateway_endpoint import chat_completions_url, healthz_url, port_sourc
 from easel.openclaw_cmd import openclaw_base_cmd
 from easel.persona import (load_profile_text, persona_prefix, chat_turn_message,
                            profile_exists, valid_persona_name, _FILE_ORDER)
-from easel.timeouts import TIMEOUT_CHAT, TIMEOUT_DIRECT, TIMEOUT_PRODUCE
+from easel.timeouts import TIMEOUT_CHAT, TIMEOUT_DIRECT, TIMEOUT_PRODUCE, TIMEOUT_DOWNLOAD
 from easel.manual_publish import build_package, publishing_mode
 from easel import remotion_env
 from easel.timeouts import TIMEOUT_ENV_INSPECTION
@@ -58,6 +58,8 @@ from easel.direct_api import (DirectAPIError, SYSTEM_PROMPT, api_config, api_mod
 from easel.chat_runs import DirectChatRun, durable_call
 from easel.run_store import RunConflict, RunStore, UnsupportedSchema
 from easel import harnesses
+from easel import download as video_download
+from easel import channels_service
 from easel.harnesses import store as harness_store
 from easel.harnesses.base import HarnessError, RunRequest
 try:
@@ -173,9 +175,9 @@ def _poll_gateway_questions(sk: str, proc, emit, stop: threading.Event) -> None:
         if client is not None:
             client.close()
 
-PROFILES_DIR = PROJECT_ROOT / "profiles"
+from easel.paths import PROFILES_DIR  # noqa: E402  (环境变量可重定向，见 easel/paths.py)
 SKILLS_DIR = PROJECT_ROOT / "skills"
-OUTPUTS_DIR = PROJECT_ROOT / "outputs"
+from easel.paths import OUTPUTS_DIR  # noqa: E402  (环境变量可重定向，见 easel/paths.py)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 REACT_DIR = Path(__file__).resolve().parent / "frontend" / "dist"
@@ -586,6 +588,11 @@ async def _lifespan(_app: FastAPI):
     await close_sessions()
     _HARNESS_LOOP = None
     _stop_mp_login_on_shutdown()
+    # 视频号旁挂服务会接管系统代理；进程退出前必须停掉并还原，否则整机会断网
+    try:
+        await asyncio.to_thread(channels_service.stop)
+    except Exception:  # noqa: BLE001 — 关机路径不能因清理失败而卡住
+        pass
 
 
 app = FastAPI(title="Easel", docs_url=None, redoc_url=None, lifespan=_lifespan)
@@ -4836,6 +4843,71 @@ async def api_upload(
 async def api_upload_limits():
     """当前上传上限（MB）——前端在文件超限时据此切换到本地复制通道。"""
     return {"ok": True, "max_mb": MAX_UPLOAD_MB}
+
+
+@app.get("/api/download/supported")
+async def api_download_supported():
+    """下载入口的站点提示。这不是白名单：任何站点的 .mp4/.m3u8 直链都能下。"""
+    return {
+        "sites": [{"id": key, "label": label} for key, label in video_download.KNOWN_SITES],
+        "hint": video_download.UNSUPPORTED_HINT,
+        "maxBytes": video_download.MAX_BYTES,
+        "timeout": TIMEOUT_DOWNLOAD,
+    }
+
+
+class DownloadRequest(BaseModel):
+    url: str
+    audioOnly: bool = False
+
+
+@app.post("/api/download")
+async def api_download(req: DownloadRequest):
+    """粘贴链接把视频/音频下载进 outputs/ 素材库。后台执行，返回 jobId 供轮询。"""
+    try:
+        url = video_download.valid_url(req.url)
+    except video_download.DownloadError as error:
+        raise HTTPException(400, str(error)) from None
+    job_id = await asyncio.to_thread(video_download.start_job, OUTPUTS_DIR, url,
+                                     audio_only=req.audioOnly)
+    # 与异步发布同理：这里只是「已受理」，真实结果要轮询 /api/download/{jobId}。
+    return {"ok": True, "jobId": job_id, "pending": True}
+
+
+@app.get("/api/download/{job_id}")
+async def api_download_status(job_id: str):
+    """轮询下载任务：queued / running / success / error。"""
+    if not re.fullmatch(r"[0-9a-f]{12}", job_id):
+        raise HTTPException(422, "任务标识格式无效")
+    job = await asyncio.to_thread(video_download.read_job, OUTPUTS_DIR, job_id)
+    if job is None:
+        raise HTTPException(404, "下载任务不存在或已失效")
+    return job
+
+
+@app.get("/api/channels/status")
+async def api_channels_status():
+    """视频号旁挂服务状态。
+
+    Easel 不实现视频号下载，只封装这个服务：随包附带、由后端启停，
+    界面用 iframe 内嵌它自带的管理页。
+    """
+    return await asyncio.to_thread(channels_service.status)
+
+
+@app.post("/api/channels/start")
+async def api_channels_start():
+    """启动视频号服务。它会接管系统代理，这是拿到视频流的前提。"""
+    try:
+        return await asyncio.to_thread(channels_service.start)
+    except channels_service.ServiceError as error:
+        raise HTTPException(503, str(error)) from None
+
+
+@app.post("/api/channels/stop")
+async def api_channels_stop():
+    """停止视频号服务并还原系统代理。"""
+    return await asyncio.to_thread(channels_service.stop)
 
 
 @app.post("/api/upload/local")

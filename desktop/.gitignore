@@ -1,0 +1,13 @@
+# 依赖与构建产物，都不入库
+node_modules/
+dist/
+
+# 内置运行时（由 build-runtime.sh 组装，体积数 GB，不入库）
+runtime/
+
+# 组装中间产物与下载缓存（可随时重建）
+staging/
+.cache/
+
+# 本地日志
+*.log

@@ -2,6 +2,15 @@
 
 All notable changes to Easel are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Added a video-download entry point that turns a pasted link into a content-library asset. The content library has a「下载视频」dialog, `POST /api/download` runs the download in the background with a polled job, and `python -m easel.download <url>` exposes the same path to the CLI and to the new `skill-video-download` SKILL. Files land as a normal `outputs/下载-<title>-<id>/` project with an `.easel.json` display header recording source URL, platform, duration and resolution.
+- Support is yt-dlp based: Bilibili, Douyin, Xiaohongshu, Zhihu, Weibo, Toutiao, Ixigua, X and YouTube have extractors, and any direct `.mp4`/`.m3u8` link works. WeChat Channels and Kuaishou require a logged-in session and are reported with a clear message instead of a silent failure.
+- `yt-dlp` is now a declared dependency rather than arriving only as a transitive dependency of `biliup`.
+- Added native WeChat Channels (视频号) download. It reuses the logged-in `ChannelsProfile` to open the link, intercepts the media description JSON (`media[0].url` + `decodeKey`), streams the file with that session's cookies, then decrypts the first 128 KiB with an ISAAC-64 keystream (public-domain algorithm, validated byte-for-byte against the client's own implementation). No root certificate, proxy, or system setting is touched. A missing login or an unreachable page reports an actionable reason instead of a silent failure.
+
 ## [0.3.0] - 2026-10-12
 
 ### Added

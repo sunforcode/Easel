@@ -1147,4 +1147,61 @@ export function fetchAvailableModels(
   });
 }
 
+/** 下载任务状态：queued → running → success / error（后台 yt-dlp）。 */
+export interface DownloadJob {
+  jobId: string;
+  state: 'queued' | 'running' | 'success' | 'error';
+  url?: string;
+  progress?: number;
+  message?: string;
+  error?: string;
+  title?: string;
+  platform?: string;
+  path?: string;
+  directory?: string;
+  files?: string[];
+  bytes?: number;
+  duration?: number;
+  width?: number;
+  height?: number;
+}
+
+/** 粘贴链接 → 后端开始下载到 outputs/ 素材库；返回 jobId 供轮询。 */
+export function startDownload(url: string, audioOnly = false): Promise<{ ok: boolean; jobId: string }> {
+  return request('/api/download', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url, audioOnly }),
+  });
+}
+
+export function fetchDownloadJob(jobId: string): Promise<DownloadJob> {
+  return request(`/api/download/${encodeURIComponent(jobId)}`);
+}
+
+/** 视频号旁挂服务状态。Easel 只封装它，不实现下载逻辑。 */
+export interface ChannelsStatus {
+  installed: boolean;
+  running: boolean;
+  proxyListening: boolean;
+  apiPort: number;
+  proxyPort: number;
+  embedUrl: string;
+  downloadDir: string;
+  configPath: string;
+  binaryPath: string;
+}
+
+export function fetchChannelsStatus(): Promise<ChannelsStatus> {
+  return request('/api/channels/status');
+}
+
+export function startChannels(): Promise<ChannelsStatus & { ok: boolean }> {
+  return request('/api/channels/start', { method: 'POST' });
+}
+
+export function stopChannels(): Promise<ChannelsStatus & { ok: boolean; proxyRestored: string[] }> {
+  return request('/api/channels/stop', { method: 'POST' });
+}
+
 export { request };

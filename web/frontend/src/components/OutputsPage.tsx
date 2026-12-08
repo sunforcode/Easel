@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import type { CSSProperties } from 'react';
-import { fetchOutputs, fetchOutputContent, mediaUrl, deleteOutput } from '../lib/api';
-import type { OutputNode, OutputMeta } from '../lib/api';
+import { fetchOutputs, fetchOutputContent, mediaUrl, deleteOutput, startDownload, fetchDownloadJob } from '../lib/api';
+import type { OutputNode, OutputMeta, DownloadJob } from '../lib/api';
 import { renderMarkdown } from '../lib/sanitize';
 import { IconOutputs, IconImage, IconVideo, IconMusic, IconFile, IconFolder, IconRefresh, IconChevron, IconTrash } from './icons';
 
@@ -91,11 +91,48 @@ export default function OutputsPage({ jumpPath, onJumpHandled }: OutputsPageProp
   const [loading, setLoading] = useState(false);
   const reqSeq = useRef(0);
 
+  // 下载素材：粘贴链接 → 后端用 yt-dlp 拉到 outputs/，完成后刷新内容库
+  const [dlOpen, setDlOpen] = useState(false);
+  const [dlUrl, setDlUrl] = useState('');
+  const [dlAudio, setDlAudio] = useState(false);
+  const [dlJob, setDlJob] = useState<DownloadJob | null>(null);
+  const [dlError, setDlError] = useState('');
+  const dlBusy = dlJob?.state === 'queued' || dlJob?.state === 'running';
+
   const load = useCallback(() => {
     setTreeError('');
     fetchOutputs().then(setRoots).catch(() => setTreeError('加载产物列表失败'));
   }, []);
   useEffect(() => { load(); }, [load]);
+
+  // 轮询下载进度：仅在进行中轮询；成功后刷新一次内容库
+  useEffect(() => {
+    if (!dlJob || !dlJob.jobId || (dlJob.state !== 'queued' && dlJob.state !== 'running')) return;
+    const jobId = dlJob.jobId;
+    const timer = window.setTimeout(() => {
+      fetchDownloadJob(jobId)
+        .then((next) => {
+          setDlJob(next);
+          if (next.state === 'success') { setDlUrl(''); load(); }
+        })
+        .catch((err: Error) => setDlError(err.message || '查询下载状态失败'));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [dlJob, load]);
+
+  const submitDownload = async () => {
+    const url = dlUrl.trim();
+    if (!url) { setDlError('请先粘贴视频链接'); return; }
+    setDlError('');
+    setDlJob({ jobId: '', state: 'queued', progress: 0, message: '正在提交…' });
+    try {
+      const res = await startDownload(url, dlAudio);
+      setDlJob({ jobId: res.jobId, state: 'queued', progress: 0, message: '排队中…' });
+    } catch (err) {
+      setDlJob(null);
+      setDlError((err as Error).message || '提交失败');
+    }
+  };
 
   const currentNodes = useMemo(() => resolvePath(roots, stack), [roots, stack]);
   const dirs = useMemo(
@@ -258,7 +295,12 @@ export default function OutputsPage({ jumpPath, onJumpHandled }: OutputsPageProp
               : `${dirs.length} 个文件夹 · ${files.length} 个文件（可继续点开子文件夹）`}
           </p>
         </div>
-        <button className="btn btn-sm" onClick={load}><IconRefresh size={14} /> 刷新</button>
+        <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+          <button className="btn btn-sm" onClick={() => { setDlOpen(true); setDlError(''); setDlJob(null); }}>
+            <IconVideo size={14} /> 下载视频
+          </button>
+          <button className="btn btn-sm" onClick={load}><IconRefresh size={14} /> 刷新</button>
+        </div>
       </div>
 
       {treeError && <div className="notice-error">{treeError}</div>}
@@ -331,6 +373,66 @@ export default function OutputsPage({ jumpPath, onJumpHandled }: OutputsPageProp
             <div className="drawer-body">{preview()}</div>
             <div style={{ padding: '10px 16px', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'flex-end' }}>
               <button className="btn btn-sm btn-danger" onClick={(e) => remove(selected, e)}><IconTrash size={13} /> 删除此文件</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {dlOpen && (
+        <div
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 60, padding: 16 }}
+          onClick={() => { if (!dlBusy) { setDlOpen(false); setDlJob(null); setDlError(''); } }}
+        >
+          <div className="card" style={{ width: 'min(560px, 94vw)', padding: 22 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <h2 style={{ fontSize: 16, margin: 0 }}>下载视频到素材库</h2>
+              <button className="icon-btn" onClick={() => { if (!dlBusy) { setDlOpen(false); setDlJob(null); } }}>×</button>
+            </div>
+            <p style={{ fontSize: 12.5, color: 'var(--text-tertiary)', margin: '0 0 14px', lineHeight: 1.65 }}>
+              粘贴视频页链接，或 <code>.mp4</code> / <code>.m3u8</code> 直链。支持 B站、抖音、小红书、知乎、微博、头条、西瓜、X、微信视频号；
+              视频号需先在「账号」页扫码登录，快手请改用直链。单文件上限 2GB。
+            </p>
+            <input
+              className="field"
+              autoFocus
+              placeholder="https://www.bilibili.com/video/BV…"
+              value={dlUrl}
+              disabled={dlBusy}
+              onChange={(e) => setDlUrl(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !dlBusy) void submitDownload(); }}
+              style={{ width: '100%', marginBottom: 10 }}
+            />
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, color: 'var(--text-secondary)', marginBottom: 14 }}>
+              <input type="checkbox" checked={dlAudio} disabled={dlBusy} onChange={(e) => setDlAudio(e.target.checked)} />
+              只下载音频（mp3）
+            </label>
+
+            {dlError && <div className="notice-error" style={{ marginBottom: 10 }}>{dlError}</div>}
+
+            {dlJob && (
+              <div style={{ fontSize: 13, marginBottom: 12 }}>
+                {dlJob.state === 'success' ? (
+                  <span style={{ color: 'var(--green)' }}>✓ 已保存到 {dlJob.path}</span>
+                ) : dlJob.state === 'error' ? (
+                  <span style={{ color: 'var(--red, #d9534f)' }}>{dlJob.error || '下载失败'}</span>
+                ) : (
+                  <>
+                    <div style={{ color: 'var(--text-secondary)', marginBottom: 6 }}>{dlJob.message || '下载中…'}</div>
+                    <div style={{ height: 6, background: 'var(--surface-hover)', borderRadius: 999, overflow: 'hidden' }}>
+                      <div style={{ width: `${Math.min(100, dlJob.progress || 0)}%`, height: '100%', background: 'var(--accent-start)', transition: 'width .3s' }} />
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              {dlJob?.state === 'success' && (
+                <button className="btn btn-sm" onClick={() => { setDlOpen(false); setDlJob(null); }}>关闭</button>
+              )}
+              <button className="btn btn-sm btn-primary" disabled={dlBusy} onClick={() => void submitDownload()}>
+                {dlBusy ? '下载中…' : '开始下载'}
+              </button>
             </div>
           </div>
         </div>

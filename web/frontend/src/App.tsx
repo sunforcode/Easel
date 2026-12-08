@@ -4,6 +4,7 @@ import type { Page } from './components/Sidebar';
 import ChatPage from './components/ChatPage';
 import SkillPage from './components/SkillPage';
 import OutputsPage from './components/OutputsPage';
+import ChannelsPage from './components/ChannelsPage';
 import AccountsPage from './components/AccountsPage';
 import ProfilePage from './components/ProfilePage';
 import DashboardPage from './components/DashboardPage';
@@ -795,6 +796,8 @@ export default function App() {
         return <SkillPage persona={selectedPersona} />;
       case 'outputs':
         return <OutputsPage jumpPath={outputsJump} onJumpHandled={clearOutputsJump} />;
+      case 'channels':
+        return <ChannelsPage />;
       case 'accounts':
         return <AccountsPage />;
       case 'profile':
