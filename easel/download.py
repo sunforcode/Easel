@@ -21,6 +21,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
+import urllib.request
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -58,6 +60,37 @@ class DownloadError(Exception):
     """User-facing reason; never carries raw tool output or credentials."""
 
 
+# 短链域名：跳到真实页面后才可能被 yt-dlp 识别
+SHORT_LINK_HOSTS = ("xhslink.com", "xhslink.cn", "v.douyin.com", "b23.tv",
+                    "v.kuaishou.com")
+_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
+
+def _resolve_short_link(url: str) -> str:
+    """展开短链，并把小红书 /discovery/item/ 规范成 yt-dlp 认识的 /explore/。
+
+    xhslink.com 这类分享短链会 302 到登录页（redirectPath 里带真实笔记地址），
+    yt-dlp 拿到登录页就报 Unsupported URL。这里自己跟一次跳转再把真实地址
+    交给它。
+    """
+    normalized = url.replace("/discovery/item/", "/explore/")
+    host = (urlsplit(url).hostname or "").lower()
+    if not any(host == item or host.endswith("." + item) for item in SHORT_LINK_HOSTS):
+        return normalized
+    try:
+        request = urllib.request.Request(url, headers={"user-agent": _UA})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            final = response.geturl()
+    except Exception:  # noqa: BLE001 - 展开失败就按原链接交给 yt-dlp
+        return normalized
+    query = urllib.parse.parse_qs(urlsplit(final).query)
+    redirect = (query.get("redirectPath") or [""])[0]
+    if redirect:
+        final = urllib.parse.unquote(redirect)
+    return final.replace("/discovery/item/", "/explore/")
+
+
 def valid_url(value: object) -> str:
     """Validate and normalise a user-supplied URL, or raise DownloadError."""
     if not isinstance(value, str):
@@ -89,7 +122,7 @@ def valid_url(value: object) -> str:
     else:
         if address.is_private or address.is_loopback or address.is_link_local or address.is_reserved:
             raise DownloadError("不允许下载内网或本机地址")
-    return url
+    return _resolve_short_link(url)
 
 
 _UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
@@ -145,16 +178,33 @@ def probe(path: Path) -> dict:
     }
 
 
-def ytdlp_command(url: str, target: Path, audio_only: bool) -> list[str]:
+def ytdlp_command(url: str, target: Path, audio_only: bool,
+                  *, direct: bool = False, title_hint: str = "") -> list[str]:
     """Build the yt-dlp argv. ``sys.executable -m yt_dlp`` avoids PATH surprises."""
     command = [
         sys.executable, "-m", "yt_dlp",
         "--no-playlist", "--no-warnings", "--newline", "--no-mtime",
         "--retries", "3", "--socket-timeout", "20",
         "--max-filesize", str(MAX_BYTES),
-        "--write-info-json",
-        "-o", str(target / "%(title).80B [%(id)s].%(ext)s"),
     ]
+    if direct:
+        # 直链模式下 yt-dlp 会把整条 URL 当标题，含 ? | 等非法字符导致写文件失败；
+        # 用页面标题做文件名，并跳过 info json。
+        safe = sanitize_title(title_hint) or "video"
+        command += ["-o", str(target / f"{safe}.%(ext)s")]
+        command += ["--add-header", "Referer: https://www.douyin.com/"]
+    else:
+        command += ["--write-info-json",
+                    "-o", str(target / "%(title).80B [%(id)s].%(ext)s")]
+    # 需要登录态的站点（抖音/小红书/快手…）：用账号页的登录 cookie
+    try:
+        from easel.browser_cookies import cookies_for_url
+
+        cookie_file = cookies_for_url(url)
+        if cookie_file:
+            command += ["--cookies", str(cookie_file)]
+    except Exception:  # noqa: BLE001 - 没有登录态就按匿名下载
+        pass
     if audio_only:
         command += ["-f", "ba/b", "-x", "--audio-format", "mp3"]
     else:
@@ -245,7 +295,23 @@ def download(url: str, outputs: Path, *, audio_only: bool = False,
     work = jobs_dir(outputs) / f"work-{token}"
     work.mkdir(parents=True, exist_ok=False)
 
-    command = ytdlp_command(url, work, audio_only)
+    direct_url = ""
+    title_hint = ""
+    try:
+        from easel.browser_cookies import platform_for_url
+        from easel.browser_resolver import RESOLVE_PLATFORMS, resolve_media_with_title
+
+        platform_id = platform_for_url(url)
+        if platform_id in RESOLVE_PLATFORMS:
+            resolved = resolve_media_with_title(url, platform_id)
+            if resolved:
+                direct_url = resolved["url"]
+                title_hint = resolved.get("title") or ""
+    except Exception:  # noqa: BLE001 - 解析失败继续走 yt-dlp 原生解析
+        pass
+
+    command = ytdlp_command(direct_url or url, work, audio_only,
+                            direct=bool(direct_url), title_hint=title_hint)
     lines: list[str] = []
     try:
         proc = subprocess.Popen(

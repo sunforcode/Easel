@@ -13,7 +13,7 @@
  */
 
 const electron = require('electron');
-const { BrowserWindow, Menu, dialog, shell } = electron;
+const { BrowserWindow, Menu, dialog, shell, ipcMain } = electron;
 const app = electron.app;
 
 // 某些开发环境（编辑器内置终端、CI 包装脚本）会设置 ELECTRON_RUN_AS_NODE=1，
@@ -29,11 +29,15 @@ if (!app) {
 const fs = require('node:fs');
 const path = require('node:path');
 
+// 显示名改成了「星星工作台」，但用户数据目录必须保持原来的 easel-desktop，
+// 否则已下载的素材、账号画像都会找不到。
+app.setPath('userData', path.join(app.getPath('appData'), 'easel-desktop'));
+
 const platform = require('./lib/platform');
 const runtime = require('./lib/runtime');
 const procs = require('./lib/procs');
 
-const APP_TITLE = 'Easel';
+const APP_TITLE = '星星工作台';
 
 let mainWindow = null;
 let backendChild = null;
@@ -72,7 +76,7 @@ function loadingPage() {
     .sub { font-size:12.5px; color:#999; }
   </style></head><body>
     <div class="spinner"></div>
-    <div>正在启动 Easel…</div>
+    <div>正在启动 星星工作台…</div>
     <div class="sub">首次启动需要几十秒</div>
   </body></html>`;
   return 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
@@ -96,6 +100,42 @@ function errorPage(title, detail, logPath) {
   return 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
 }
 
+/**
+ * 应用内置浏览器窗口。
+ *
+ * 视频号下载界面由旁挂服务自己提供（http://127.0.0.1:2022），页面里只有一个
+ * 「启动」按钮和一个 URL 入口。点「打开」时走这里开一个应用内窗口，而不是
+ * 甩给系统浏览器——用户要的是「一个应用里用完」。
+ */
+function openInternalWindow({ url, title } = {}) {
+  let parsed;
+  try {
+    parsed = new URL(String(url || ''));
+  } catch {
+    return null;
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+  // http 只允许本机：这个入口是给本地旁挂服务用的，不放任意站点
+  if (parsed.protocol === 'http:' && !['127.0.0.1', 'localhost'].includes(parsed.hostname)) return null;
+
+  const win = new BrowserWindow({
+    width: 1180,
+    height: 860,
+    minWidth: 900,
+    minHeight: 600,
+    title: title || 'Easel',
+    backgroundColor: '#f7f7f9',
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      spellcheck: false,
+    },
+  });
+  win.loadURL(parsed.toString());
+  win.on('closed', () => { /* 由 Electron 回收 */ });
+  return win;
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -110,6 +150,9 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: false,
+      // 关键：窗口不在前台时 Chromium 会把定时器压到 ~1 次/分钟，
+      // 前端轮询下载进度就会看起来「卡住」。显式关掉节流。
+      backgroundThrottling: false,
     },
   });
 
@@ -361,6 +404,13 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(() => {
+    ipcMain.on('easel:open-internal-url', (_event, payload) => {
+      try {
+        openInternalWindow(payload || {});
+      } catch (error) {
+        console.error('[easel] 打开内置窗口失败', error);
+      }
+    });
     buildMenu();
     bootstrap().catch((error) => {
       console.error('[easel] 启动异常', error);

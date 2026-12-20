@@ -256,6 +256,11 @@ _PY_LIST: list[str] | None = None
 
 def _candidate_pythons() -> list[str]:
     out: list[str] = []
+    # 应用自带的解释器优先：打包态（含独立运行时）没有系统 Python，
+    # 只有把当前解释器算作候选，体检和依赖安装才走得通。
+    exe = os.path.abspath(sys.executable) if sys.executable else ""
+    if exe and os.path.isfile(exe):
+        out.append(exe)
     py = shutil.which("py")
     if py:
         try:

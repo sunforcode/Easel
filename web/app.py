@@ -577,6 +577,11 @@ async def _lifespan(_app: FastAPI):
     """应用生命周期：关机时回收公众号扫码进程（替代已弃用的 on_event）。"""
     global _HARNESS_LOOP
     _HARNESS_LOOP = asyncio.get_running_loop()
+    # 上次非正常退出可能把系统代理留在视频号服务上：启动时先自愈
+    try:
+        await asyncio.to_thread(channels_service.heal_stale_proxy)
+    except Exception:  # noqa: BLE001 - 自愈失败不应阻断启动
+        pass
     yield
     tasks = list(_HARNESS_TASKS)
     for task in tasks:
@@ -4908,6 +4913,61 @@ async def api_channels_start():
 async def api_channels_stop():
     """停止视频号服务并还原系统代理。"""
     return await asyncio.to_thread(channels_service.stop)
+
+
+class ChannelsDownloadRequest(BaseModel):
+    url: str = ""
+
+
+@app.post("/api/channels/download")
+async def api_channels_download(req: ChannelsDownloadRequest):
+    """按链接下载：交给旁挂服务解析并建任务，返回可轮询的 jobId。"""
+    url = (req.url or "").strip()
+    if not url:
+        raise HTTPException(400, "请先粘贴链接")
+    try:
+        from pathlib import Path as _Path
+        import time as _time
+
+        _log = _Path.home() / ".easel" / "wx_channels" / "sph-debug.log"
+        _log.parent.mkdir(parents=True, exist_ok=True)
+        with _log.open("a", encoding="utf-8") as _h:
+            _h.write(f"{_time.strftime('%H:%M:%S')} http.download {url}\n")
+    except OSError:
+        pass
+    try:
+        return await asyncio.to_thread(channels_service.quick_download, url)
+    except channels_service.ServiceError as error:
+        raise HTTPException(503, str(error)) from None
+
+
+@app.get("/api/channels/download/{job_id}")
+async def api_channels_download_job(job_id: str):
+    """查询按链接下载的进度。"""
+    try:
+        return await asyncio.to_thread(channels_service.quick_job, job_id)
+    except channels_service.ServiceError as error:
+        raise HTTPException(404, str(error)) from None
+
+
+@app.post("/api/channels/sph-login")
+async def api_channels_sph_login():
+    """弹出腾讯元宝登录窗口，扫码后把 cookie 写入服务配置。"""
+    from easel import sph_login
+
+    return await asyncio.to_thread(sph_login.start)
+
+
+@app.get("/api/channels/sph-login/{job_id}")
+async def api_channels_sph_login_status(job_id: str):
+    """查询扫码登录进度。"""
+    from easel import sph_login
+
+    try:
+        return await asyncio.to_thread(sph_login.status, job_id)
+    except KeyError:
+        raise HTTPException(404, "找不到该登录任务") from None
+
 
 
 @app.post("/api/upload/local")

@@ -7,7 +7,7 @@
   "scripts": {
     "start": "electron .",
     "start:log": "electron . --enable-logging",
-    "build": "electron-builder --mac dmg",
+    "build": "electron-builder --win nsis --x64",
     "build:runtime": "bash build-runtime.sh"
   },
   "author": "ZJU-REAL / OpenDCAI Lab",
@@ -18,10 +18,11 @@
   },
   "build": {
     "appId": "com.zju-real.easel.desktop",
-    "productName": "Easel",
-    "copyright": "Apache-2.0 · ZJU-REAL / OpenDCAI Lab",
+    "productName": "星星工作台",
+    "copyright": "Apache-2.0 © ZJU-REAL / OpenDCAI Lab",
     "directories": {
-      "output": "dist"
+      "output": "D:\\EaselDesktop\\dist",
+      "buildResources": "build"
     },
     "files": [
       "main.js",
@@ -36,20 +37,33 @@
       }
     ],
     "npmRebuild": false,
-    "mac": {
+    "asar": true,
+    "win": {
       "target": [
         {
-          "target": "dmg",
+          "target": "nsis",
           "arch": [
-            "arm64"
+            "x64"
           ]
         }
       ],
-      "category": "public.app-category.productivity",
-      "identity": null
+      "icon": "build/icon.ico",
+      "artifactName": "星星工作台-Setup-${version}.${ext}"
     },
-    "dmg": {
-      "title": "Easel"
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "星星工作台",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "星星工作台-Setup-${version}.${ext}"
     }
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron"
+    ]
   }
 }

@@ -1204,4 +1204,40 @@ export function stopChannels(): Promise<ChannelsStatus & { ok: boolean; proxyRes
   return request('/api/channels/stop', { method: 'POST' });
 }
 
+/** 按链接下载：jobId 用于轮询进度。 */
+export interface ChannelsJob {
+  jobId?: string;
+  state: 'scraping' | 'creating' | 'downloading' | 'done' | 'error' | string;
+  percent?: number;
+  message?: string;
+  name?: string;
+  url?: string;
+  taskId?: string;
+}
+
+export function startChannelsDownload(url: string): Promise<{ jobId: string }> {
+  return request('/api/channels/download', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+}
+
+export function fetchChannelsDownload(jobId: string): Promise<ChannelsJob> {
+  return request(`/api/channels/download/${encodeURIComponent(jobId)}`);
+}
+/** Yuanbao QR login for sph share-link parsing. */
+export interface SphLoginState {
+  state: 'waiting' | 'done' | 'timeout' | 'error' | string;
+  message?: string;
+}
+
+export function startSphLogin(): Promise<{ jobId: string }> {
+  return request('/api/channels/sph-login', { method: 'POST' });
+}
+
+export function fetchSphLogin(jobId: string): Promise<SphLoginState> {
+  return request(`/api/channels/sph-login/${encodeURIComponent(jobId)}`);
+}
+
 export { request };
